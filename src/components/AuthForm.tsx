@@ -92,7 +92,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
           placeholder="••••••••"
           autoComplete={mode === "login" ? "current-password" : "new-password"}
           required
-          minLength={6}
+          minLength={8}
           dir="ltr"
         />
       </label>

@@ -7,6 +7,8 @@ export type PublicUser = {
   role: UserRole;
   banned: boolean;
   muted: boolean;
+  online: boolean;
+  lastSeen: string | null;
   createdAt: string;
 };
 
@@ -29,4 +31,11 @@ export type Conversation = {
   lastBody: string;
   lastAt: string;
   unread: number;
+  online: boolean;
+};
+
+export type DeveloperNotice = {
+  id: string;
+  body: string;
+  createdAt: string;
 };

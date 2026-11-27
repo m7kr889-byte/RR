@@ -1,8 +1,9 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ShareButton } from "./ShareButton";
+import { DeveloperNoticeModal } from "./DeveloperNoticeModal";
 import type { Conversation, MessageRow, PublicUser } from "@/lib/types";
 
 function formatTime(iso: string) {
@@ -19,6 +20,17 @@ function formatTime(iso: string) {
   }
 }
 
+function OnlineDot({ online }: { online: boolean }) {
+  return (
+    <span
+      className={`inline-block h-2.5 w-2.5 rounded-full ${
+        online ? "bg-accent shadow-[0_0_8px_var(--glow)]" : "bg-white/25"
+      }`}
+      title={online ? "متصل" : "غير متصل"}
+    />
+  );
+}
+
 export function MessagingApp({ user }: { user: PublicUser }) {
   const router = useRouter();
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -29,6 +41,9 @@ export function MessagingApp({ user }: { user: PublicUser }) {
   const [toUsername, setToUsername] = useState("");
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
+  const [peerTyping, setPeerTyping] = useState(false);
+  const [peerOnline, setPeerOnline] = useState(false);
+  const typingTimer = useRef<number | null>(null);
 
   const peer = useMemo(() => {
     if (!peerId) return null;
@@ -74,15 +89,37 @@ export function MessagingApp({ user }: { user: PublicUser }) {
   useEffect(() => {
     void loadConversations();
     void loadUsers();
+    void fetch("/api/presence", { method: "POST" });
+    const beat = window.setInterval(() => {
+      void fetch("/api/presence", { method: "POST" });
+      void loadConversations();
+      void loadUsers();
+    }, 12000);
+    return () => window.clearInterval(beat);
   }, [loadConversations, loadUsers]);
 
   useEffect(() => {
     if (!peerId) {
       setMessages([]);
+      setPeerTyping(false);
+      setPeerOnline(false);
       return;
     }
     void loadThread(peerId);
-    const timer = window.setInterval(() => void loadThread(peerId), 4000);
+    const timer = window.setInterval(() => {
+      void loadThread(peerId);
+      void fetch(`/api/typing?peerId=${encodeURIComponent(peerId)}`)
+        .then((r) => r.json())
+        .then((d) => setPeerTyping(Boolean(d.typing)))
+        .catch(() => undefined);
+      void fetch(`/api/presence?ids=${encodeURIComponent(peerId)}`)
+        .then((r) => r.json())
+        .then((d) => {
+          const u = (d.users as PublicUser[] | undefined)?.[0];
+          setPeerOnline(Boolean(u?.online));
+        })
+        .catch(() => undefined);
+    }, 1500);
     return () => window.clearInterval(timer);
   }, [peerId, loadThread]);
 
@@ -90,6 +127,24 @@ export function MessagingApp({ user }: { user: PublicUser }) {
     await fetch("/api/auth/logout", { method: "POST" });
     router.push("/");
     router.refresh();
+  }
+
+  function signalTyping(nextText: string) {
+    setText(nextText);
+    if (!peerId || user.muted) return;
+    void fetch("/api/typing", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ peerId, typing: nextText.length > 0 }),
+    });
+    if (typingTimer.current) window.clearTimeout(typingTimer.current);
+    typingTimer.current = window.setTimeout(() => {
+      void fetch("/api/typing", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ peerId, typing: false }),
+      });
+    }, 1800);
   }
 
   async function send(e: FormEvent) {
@@ -111,9 +166,17 @@ export function MessagingApp({ user }: { user: PublicUser }) {
         return;
       }
       setText("");
-      const nextPeer = data.message.recipient_id === user.id
-        ? data.message.sender_id
-        : data.message.recipient_id;
+      if (peerId) {
+        void fetch("/api/typing", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ peerId, typing: false }),
+        });
+      }
+      const nextPeer =
+        data.message.recipient_id === user.id
+          ? data.message.sender_id
+          : data.message.recipient_id;
       setPeerId(nextPeer);
       await Promise.all([loadThread(nextPeer), loadConversations()]);
     } catch {
@@ -123,8 +186,13 @@ export function MessagingApp({ user }: { user: PublicUser }) {
     }
   }
 
+  const onlineFromList =
+    peer && "online" in peer ? Boolean(peer.online) : false;
+  const showOnline = peerOnline || onlineFromList;
+
   return (
     <div className="mx-auto flex min-h-screen max-w-6xl flex-col px-4 py-5 md:px-6">
+      <DeveloperNoticeModal />
       <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="font-display text-2xl tracking-tight">RR</p>
@@ -172,7 +240,7 @@ export function MessagingApp({ user }: { user: PublicUser }) {
                     setToUsername(u.username);
                   }}
                 >
-                  @{u.username}
+                  <OnlineDot online={u.online} /> @{u.username}
                 </button>
               ))}
             </div>
@@ -195,8 +263,14 @@ export function MessagingApp({ user }: { user: PublicUser }) {
                       : "hover:bg-white/5"
                   }`}
                 >
-                  <div className="font-medium">{c.peerDisplayName}</div>
-                  <div className="truncate text-xs text-muted">{c.lastBody}</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium">{c.peerDisplayName}</span>
+                    <OnlineDot online={c.online} />
+                  </div>
+                  <div className="truncate text-xs text-muted">
+                    {c.online ? "متصل الآن · " : ""}
+                    {c.lastBody}
+                  </div>
                 </button>
               </li>
             ))}
@@ -205,20 +279,31 @@ export function MessagingApp({ user }: { user: PublicUser }) {
 
         <section className="surface anim-rise-delay flex min-h-[70vh] flex-col rounded-3xl p-4 md:p-5">
           <div className="mb-3 border-b border-[var(--line)] pb-3">
-            <h2 className="text-lg font-semibold">
-              {peerLabel || (toUsername ? `@${toUsername}` : "اختر محادثة")}
-            </h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-lg font-semibold">
+                {peerLabel || (toUsername ? `@${toUsername}` : "اختر محادثة")}
+              </h2>
+              {peerId && (
+                <span className="flex items-center gap-2 text-xs text-muted">
+                  <OnlineDot online={showOnline} />
+                  {showOnline ? "متصل" : "غير متصل"}
+                </span>
+              )}
+            </div>
             {peerUsername && (
               <p className="text-sm text-muted" dir="ltr">
                 @{peerUsername}
               </p>
+            )}
+            {peerTyping && (
+              <p className="mt-1 text-sm text-accent anim-msg">يكتب الآن...</p>
             )}
           </div>
 
           <div className="flex-1 space-y-2 overflow-y-auto py-2">
             {!peerId && !toUsername && (
               <p className="text-sm text-muted">
-                اكتب اسم مستخدم أو اختر محادثة لبدء المراسلة.
+                اكتب اسم مستخدم أو اختر محادثة لبدء المراسلة المباشرة.
               </p>
             )}
             {messages.map((m) => {
@@ -253,7 +338,10 @@ export function MessagingApp({ user }: { user: PublicUser }) {
             })}
           </div>
 
-          <form onSubmit={send} className="mt-3 flex flex-col gap-2 border-t border-[var(--line)] pt-3">
+          <form
+            onSubmit={send}
+            className="mt-3 flex flex-col gap-2 border-t border-[var(--line)] pt-3"
+          >
             {error && (
               <p className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-[#ffb4b4]">
                 {error}
@@ -268,7 +356,7 @@ export function MessagingApp({ user }: { user: PublicUser }) {
               <input
                 className="field"
                 value={text}
-                onChange={(e) => setText(e.target.value)}
+                onChange={(e) => signalTyping(e.target.value)}
                 placeholder="اكتب رسالتك..."
                 maxLength={2000}
                 disabled={user.muted || sending}
@@ -276,7 +364,12 @@ export function MessagingApp({ user }: { user: PublicUser }) {
               <button
                 type="submit"
                 className="btn btn-primary shrink-0"
-                disabled={user.muted || sending || !text.trim() || (!peerId && !toUsername.trim())}
+                disabled={
+                  user.muted ||
+                  sending ||
+                  !text.trim() ||
+                  (!peerId && !toUsername.trim())
+                }
               >
                 إرسال
               </button>

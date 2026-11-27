@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ShareButton } from "./ShareButton";
 import type { PublicUser } from "@/lib/types";
@@ -21,6 +21,7 @@ export function DeveloperPanel({ user }: { user: PublicUser }) {
   const router = useRouter();
   const [users, setUsers] = useState<PublicUser[]>([]);
   const [messageUserId, setMessageUserId] = useState("");
+  const [nameQuery, setNameQuery] = useState("");
   const [messageText, setMessageText] = useState("");
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -38,7 +39,23 @@ export function DeveloperPanel({ user }: { user: PublicUser }) {
 
   useEffect(() => {
     void load();
+    void fetch("/api/presence", { method: "POST" });
+    const beat = window.setInterval(() => {
+      void load();
+      void fetch("/api/presence", { method: "POST" });
+    }, 12000);
+    return () => window.clearInterval(beat);
   }, [load]);
+
+  const filtered = useMemo(() => {
+    const q = nameQuery.trim().toLowerCase();
+    if (!q) return users;
+    return users.filter(
+      (u) =>
+        u.displayName.toLowerCase().includes(q) ||
+        u.username.toLowerCase().includes(q),
+    );
+  }, [users, nameQuery]);
 
   async function logout() {
     await fetch("/api/auth/logout", { method: "POST" });
@@ -46,7 +63,10 @@ export function DeveloperPanel({ user }: { user: PublicUser }) {
     router.refresh();
   }
 
-  async function patchUser(userId: string, patch: { banned?: boolean; muted?: boolean }) {
+  async function patchUser(
+    userId: string,
+    patch: { banned?: boolean; muted?: boolean },
+  ) {
     setError("");
     setStatus("");
     const res = await fetch("/api/admin/users", {
@@ -63,16 +83,19 @@ export function DeveloperPanel({ user }: { user: PublicUser }) {
     setStatus("تم تحديث المستخدم");
   }
 
-  async function sendMessage(e: FormEvent) {
+  async function sendNotice(e: FormEvent) {
     e.preventDefault();
     setError("");
     setStatus("");
     setLoading(true);
     try {
-      const res = await fetch("/api/messages", {
+      const payload = messageUserId
+        ? { userId: messageUserId, text: messageText }
+        : { username: nameQuery.trim(), text: messageText };
+      const res = await fetch("/api/admin/notice", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ toUserId: messageUserId, text: messageText }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -80,7 +103,9 @@ export function DeveloperPanel({ user }: { user: PublicUser }) {
         return;
       }
       setMessageText("");
-      setStatus("تم إرسال الرسالة");
+      setStatus(
+        "تم إرسال رسالة المطوّر — تظهر فورًا إن كان متصلًا، أو أول ما يدخل الموقع",
+      );
     } catch {
       setError("تعذر الاتصال");
     } finally {
@@ -93,8 +118,10 @@ export function DeveloperPanel({ user }: { user: PublicUser }) {
       <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="font-display text-2xl tracking-tight">RR</p>
-          <h1 className="text-xl font-semibold">لوحة المطوّر</h1>
-          <p className="text-sm text-muted">إدارة المسجّلين والحظر والكتم والرسائل</p>
+          <h1 className="text-xl font-semibold">لوحة المطوّر · {user.displayName}</h1>
+          <p className="text-sm text-muted">
+            كل الحسابات · الحالة · الحظر · الكتم · رسائل RR المباشرة
+          </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <ShareButton />
@@ -120,38 +147,62 @@ export function DeveloperPanel({ user }: { user: PublicUser }) {
       )}
 
       <section className="surface anim-rise mb-5 rounded-3xl p-5">
-        <h2 className="mb-3 text-lg font-semibold">إرسال رسالة لمستخدم</h2>
-        <form onSubmit={sendMessage} className="grid gap-3 md:grid-cols-[1fr_2fr_auto]">
-          <select
-            className="field"
-            value={messageUserId}
-            onChange={(e) => setMessageUserId(e.target.value)}
-            required
-          >
-            <option value="">اختر مستخدمًا</option>
-            {users.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.displayName} (@{u.username})
-              </option>
-            ))}
-          </select>
-          <input
-            className="field"
+        <h2 className="mb-2 text-lg font-semibold">رسالة من المطوّر RR</h2>
+        <p className="mb-4 text-sm text-muted">
+          اختر من القائمة أو اكتب الاسم — تظهر للمستلم كنافذة: «رسالة من المطوّر RR»
+        </p>
+        <form onSubmit={sendNotice} className="space-y-3">
+          <div className="grid gap-3 md:grid-cols-2">
+            <input
+              className="field"
+              value={nameQuery}
+              onChange={(e) => {
+                setNameQuery(e.target.value);
+                setMessageUserId("");
+              }}
+              placeholder="ابحث بالاسم أو اسم المستخدم"
+            />
+            <select
+              className="field"
+              value={messageUserId}
+              onChange={(e) => {
+                setMessageUserId(e.target.value);
+                const u = users.find((x) => x.id === e.target.value);
+                if (u) setNameQuery(u.displayName);
+              }}
+            >
+              <option value="">اختر من المسجّلين</option>
+              {filtered.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.displayName} (@{u.username}) {u.online ? "· متصل" : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+          <textarea
+            className="field min-h-[110px] resize-y"
             value={messageText}
             onChange={(e) => setMessageText(e.target.value)}
-            placeholder="نص الرسالة من المطوّر"
+            placeholder="اكتب رسالة المطوّر هنا..."
             required
             maxLength={2000}
           />
-          <button type="submit" className="btn btn-primary" disabled={loading}>
-            إرسال
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={loading || !messageText.trim() || (!messageUserId && !nameQuery.trim())}
+          >
+            إرسال رسالة RR
           </button>
         </form>
       </section>
 
       <section className="surface anim-rise-delay rounded-3xl p-5">
         <div className="mb-4 flex items-center justify-between gap-3">
-          <h2 className="text-lg font-semibold">المسجّلون ({users.length})</h2>
+          <h2 className="text-lg font-semibold">
+            المسجّلون ({users.length}) · متصلون الآن (
+            {users.filter((u) => u.online).length})
+          </h2>
           <button type="button" className="btn btn-ghost" onClick={() => void load()}>
             تحديث
           </button>
@@ -175,11 +226,25 @@ export function DeveloperPanel({ user }: { user: PublicUser }) {
                   </p>
                   <p className="text-xs text-muted">
                     سجّل: {formatWhen(u.createdAt)} (توقيت الكويت)
+                    {u.lastSeen
+                      ? ` · آخر ظهور: ${formatWhen(u.lastSeen)}`
+                      : ""}
                   </p>
                   <div className="mt-2 flex flex-wrap gap-2">
-                    {u.banned && <span className="badge !bg-danger/15 !text-[#ffb4b4]">محظور</span>}
-                    {u.muted && <span className="badge !bg-warn/15 !text-[#ffe2a0]">مكتوم</span>}
-                    {!u.banned && !u.muted && <span className="badge">نشط</span>}
+                    {u.online ? (
+                      <span className="badge">متصل</span>
+                    ) : (
+                      <span className="badge !bg-white/5 !text-muted">غير متصل</span>
+                    )}
+                    {u.banned && (
+                      <span className="badge !bg-danger/15 !text-[#ffb4b4]">محظور</span>
+                    )}
+                    {u.muted && (
+                      <span className="badge !bg-warn/15 !text-[#ffe2a0]">مكتوم</span>
+                    )}
+                    {!u.banned && !u.muted && !u.online && (
+                      <span className="badge">مسجّل</span>
+                    )}
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -188,10 +253,11 @@ export function DeveloperPanel({ user }: { user: PublicUser }) {
                     className="btn btn-ghost"
                     onClick={() => {
                       setMessageUserId(u.id);
+                      setNameQuery(u.displayName);
                       window.scrollTo({ top: 0, behavior: "smooth" });
                     }}
                   >
-                    رسالة
+                    رسالة RR
                   </button>
                   <button
                     type="button"

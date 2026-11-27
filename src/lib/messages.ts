@@ -1,3 +1,4 @@
+import { isOnline } from "./auth";
 import { sql } from "./db";
 import type { Conversation, MessageRow } from "./types";
 
@@ -8,6 +9,7 @@ export async function listConversations(userId: string): Promise<Conversation[]>
     peer_display_name: string;
     last_body: string;
     last_at: string | Date;
+    last_seen: string | Date | null;
   }>(
     `with pairs as (
        select
@@ -28,7 +30,8 @@ export async function listConversations(userId: string): Promise<Conversation[]>
        u.username as peer_username,
        u.display_name as peer_display_name,
        l.last_body,
-       l.last_at
+       l.last_at,
+       u.last_seen
      from latest l
      join users u on u.id = l.peer_id
      order by l.last_at desc`,
@@ -43,6 +46,7 @@ export async function listConversations(userId: string): Promise<Conversation[]>
     lastAt:
       r.last_at instanceof Date ? r.last_at.toISOString() : String(r.last_at),
     unread: 0,
+    online: isOnline(r.last_seen),
   }));
 }
 

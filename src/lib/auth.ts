@@ -5,6 +5,7 @@ import type { PublicUser, UserRole } from "./types";
 
 const SESSION_COOKIE = "rr_session";
 const SESSION_DAYS = 30;
+export const ONLINE_MS = 45_000;
 
 type DbUser = {
   id: string;
@@ -14,6 +15,7 @@ type DbUser = {
   role: UserRole;
   banned: boolean;
   muted: boolean;
+  last_seen?: string | Date | null;
   created_at: string | Date;
 };
 
@@ -24,8 +26,9 @@ function sessionSecret(): string {
   );
 }
 
-function developerPassword(): string {
-  return process.env.RR_DEV_PASSWORD?.trim() || "rr-dev-local";
+/** Developer login password: set RR_DEV_PASSWORD in published secrets. */
+export function developerPassword(): string {
+  return process.env.RR_DEV_PASSWORD?.trim() || "i love you R";
 }
 
 export function hashPassword(password: string): string {
@@ -66,7 +69,21 @@ function verifySigned(token: string): { userId: string; exp: number } | null {
   return { userId, exp };
 }
 
+function toIso(value: string | Date | null | undefined): string | null {
+  if (!value) return null;
+  return value instanceof Date ? value.toISOString() : String(value);
+}
+
+export function isOnline(lastSeen: string | Date | null | undefined): boolean {
+  const iso = toIso(lastSeen);
+  if (!iso) return false;
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return false;
+  return Date.now() - t < ONLINE_MS;
+}
+
 export function toPublicUser(row: DbUser): PublicUser {
+  const lastSeen = toIso(row.last_seen);
   return {
     id: row.id,
     username: row.username,
@@ -74,6 +91,8 @@ export function toPublicUser(row: DbUser): PublicUser {
     role: row.role,
     banned: row.banned,
     muted: row.muted,
+    online: isOnline(row.last_seen),
+    lastSeen,
     createdAt:
       row.created_at instanceof Date
         ? row.created_at.toISOString()
@@ -81,23 +100,30 @@ export function toPublicUser(row: DbUser): PublicUser {
   };
 }
 
+let developerSynced = false;
+
 export async function ensureDeveloperAccount(): Promise<void> {
   const existing = await sql<DbUser>(
     "select * from users where username = $1 limit 1",
     ["developer"],
   );
-  if (existing[0]) return;
-  await sql(
-    `insert into users (id, username, display_name, password_hash, role)
-     values ($1, $2, $3, $4, $5)`,
-    [
-      crypto.randomUUID(),
-      "developer",
-      "مطوّر RR",
-      hashPassword(developerPassword()),
-      "developer",
-    ],
-  );
+  const password = developerPassword();
+  if (!existing[0]) {
+    await sql(
+      `insert into users (id, username, display_name, password_hash, role)
+       values ($1, $2, $3, $4, $5)`,
+      [crypto.randomUUID(), "developer", "RR", hashPassword(password), "developer"],
+    );
+    developerSynced = true;
+    return;
+  }
+  if (!developerSynced) {
+    await sql(
+      `update users set display_name = $2, password_hash = $3 where id = $1`,
+      [existing[0].id, "RR", hashPassword(password)],
+    );
+    developerSynced = true;
+  }
 }
 
 export async function createSessionCookie(userId: string): Promise<void> {
@@ -158,4 +184,8 @@ export async function findUserByUsername(
     [username.trim()],
   );
   return rows[0] ?? null;
+}
+
+export async function touchPresence(userId: string): Promise<void> {
+  await sql(`update users set last_seen = now() where id = $1`, [userId]);
 }
